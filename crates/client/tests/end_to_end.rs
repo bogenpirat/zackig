@@ -4,6 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::net::{SocketAddr, TcpStream};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread;
@@ -158,24 +159,32 @@ fn hiss(sample: u64) -> f32 {
 fn a_voice_arrives_quickly_and_intact() {
     // 2.7 ms each for recording and playing plus the reserve. The rest is tolerance for
     // the ordinary threads that stand in for sound cards here.
-    let heard = send(tone, 3.5, |_| {});
+    let heard = send(tone, 3.5, NO_PAUSE, |_| {});
     heard.assert_is_tone();
     heard.assert_delay_below(15.0);
 
+    // The microphone delivers nothing for 100 ms. Bob must not lose her for longer.
+    let heard = send(tone, 3.5, 300..333, |_| {});
+    heard.assert_is_tone();
+    heard.assert_delay_below(15.0);
+    assert!(heard.lost_ms < 5.0, "lost {} ms", heard.lost_ms);
+
     // Echo cancellation collects 10 ms frames and delays them by another 9 ms.
-    let heard = send(tone, 3.5, |controls| controls.set_cancels_echo(true));
+    let heard = send(tone, 3.5, NO_PAUSE, |controls| {
+        controls.set_cancels_echo(true)
+    });
     heard.assert_is_tone();
     heard.assert_delay_below(35.0);
 
     // Longer calls, because the noise model is only loaded when they start.
-    let unfiltered = send(hiss, 3.5, |_| {}).peak();
-    let heard = send(hiss, 8.0, |controls| {
+    let unfiltered = send(hiss, 3.5, NO_PAUSE, |_| {}).peak();
+    let heard = send(hiss, 8.0, NO_PAUSE, |controls| {
         controls.set_noise_reduction(NoiseReduction::Fast);
     });
     assert!(heard.peak() < unfiltered / 4.0, "peak {}", heard.peak());
     heard.assert_delay_below(15.0);
 
-    let heard = send(hiss, 8.0, |controls| {
+    let heard = send(hiss, 8.0, NO_PAUSE, |controls| {
         controls.set_noise_reduction(NoiseReduction::Strong);
     });
     assert!(heard.peak() < unfiltered / 10.0, "peak {}", heard.peak());
@@ -190,8 +199,15 @@ fn a_voice_arrives_quickly_and_intact() {
     );
 }
 
-/// Lets Alice send `signal` to Bob.
-fn send(signal: fn(u64) -> f32, seconds: f64, configure: impl FnOnce(&Controls)) -> Heard {
+const NO_PAUSE: Range<u64> = 0..0;
+
+/// Lets Alice send `signal` to Bob. Her microphone skips the blocks in `pause`.
+fn send(
+    signal: fn(u64) -> f32,
+    seconds: f64,
+    pause: Range<u64>,
+    configure: impl FnOnce(&Controls),
+) -> Heard {
     let port = zackig_server::start(&Config::on_free_port())
         .unwrap()
         .port();
@@ -206,6 +222,9 @@ fn send(signal: fn(u64) -> f32, seconds: f64, configure: impl FnOnce(&Controls))
     let speaker = thread::spawn(move || {
         alice.uplink.set_format(microphone);
         run_device(microphone, seconds + 0.5, |n| {
+            if pause.contains(&n) {
+                return;
+            }
             let first = n * u64::from(microphone.period_frames);
             let samples: [f32; 132] = std::array::from_fn(|i| signal(first + i as u64));
             let period_hns = 10_000_000 * u64::from(microphone.period_frames)

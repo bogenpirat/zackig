@@ -15,7 +15,13 @@ pub enum Action {
 pub fn show(ui: &mut egui::Ui, session: &Session, controls: &Controls) -> Option<Action> {
     let mut action = None;
     show_own_controls(ui, session, controls, &mut action);
-    let view = session.view();
+    let Some(view) = session.view() else {
+        theme::card(ui, |ui| {
+            let text = "Connection lost. Reconnecting…";
+            ui.label(RichText::new(text).color(theme::WARNING));
+        });
+        return action;
+    };
     let speakers = session.speakers();
     for channel in &view.channels {
         theme::card(ui, |ui| {

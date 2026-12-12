@@ -159,6 +159,7 @@ fn run_capture(
     let capacity = device.format.max_block_frames as usize;
     let mut bytes = vec![0; capacity * device.layout.bytes_per_frame()];
     let mut mono = vec![0.0; capacity];
+    let mut is_first = true;
     device.client.start_stream()?;
     while device.wait(stop)? {
         // Exclusive streams hand over exactly one buffer per wake-up. Shared streams
@@ -170,11 +171,18 @@ fn run_capture(
                 break;
             }
             device.layout.decode_to_mono(&bytes, &mut mono[..frames]);
+            let duration_hns = frames as u64 * 10_000_000 / u64::from(device.format.sample_rate);
             callback(CaptureBlock {
                 samples: &mono[..frames],
-                captured_at_hns: info.timestamp,
-                discontinuity: info.flags.data_discontinuity,
+                captured_at_hns: if info.flags.timestamp_error {
+                    now_hns().saturating_sub(duration_hns)
+                } else {
+                    info.timestamp
+                },
+                // Windows also marks the very first block, which follows on nothing.
+                discontinuity: info.flags.data_discontinuity && !is_first,
             });
+            is_first = false;
             if device.access == AccessMode::Exclusive {
                 break;
             }

@@ -16,6 +16,7 @@ pub struct Transmitter {
     controls: Arc<Controls>,
     gate: Gate,
     pending: Vec<f32>,
+    continuity: Continuity,
     timestamp: u32,
     meter: f32,
 }
@@ -27,6 +28,7 @@ impl Transmitter {
             controls,
             gate: Gate::new(),
             pending: Vec::new(),
+            continuity: Continuity::default(),
             timestamp: 0,
             meter: 0.0,
         }
@@ -40,6 +42,19 @@ impl Transmitter {
 
     /// `recorded_at_hns` is when the first of the samples was recorded.
     pub fn send(&mut self, samples: &[f32], recorded_at_hns: u64) {
+        // Echo removal only releases whole frames and has nothing to send in between.
+        if samples.is_empty() {
+            return;
+        }
+        // Listeners rely on timestamps following real time. This way they hear a short loss
+        // instead of waiting for audio that does not exist.
+        let missing = self
+            .continuity
+            .missing_before(recorded_at_hns, samples.len());
+        if missing > 0 {
+            self.timestamp = self.timestamp.wrapping_add(missing as u32);
+            self.link.problems().recording_gap(missing);
+        }
         let recorded_at_hns = recorded_at_hns.saturating_sub(to_hns(self.pending.len()));
         self.pending.extend_from_slice(samples);
         let mode = self.controls.gate_mode();
@@ -73,7 +88,85 @@ impl Transmitter {
     }
 }
 
+/// Notices audio that was never recorded or got lost on the way here: because the device
+/// hiccuped or was opened again, or because noise reduction could not keep up.
+#[derive(Default)]
+struct Continuity {
+    /// When the next sample should have been recorded.
+    expected_hns: Option<u64>,
+}
+
+impl Continuity {
+    /// More than the recording times reported by drivers fluctuate (20 ms). Listeners cope
+    /// with anything shorter on their own.
+    const SMALLEST_GAP_HNS: i64 = 200_000;
+    /// Share of the deviation adopted per block, to follow the drift of the device's clock.
+    const ADOPTED: i64 = 64;
+
+    /// Returns how many samples are missing before a block of `len` samples.
+    fn missing_before(&mut self, recorded_at_hns: u64, len: usize) -> usize {
+        let expected = self.expected_hns.unwrap_or(recorded_at_hns);
+        let late = recorded_at_hns as i64 - expected as i64;
+        let (missing, start) = if late >= Self::SMALLEST_GAP_HNS {
+            let missing = late as u64 * u64::from(SAMPLE_RATE) / 10_000_000;
+            (missing as usize, recorded_at_hns)
+        } else {
+            // A single absurd time must not pull the expectation far back.
+            let adopted = late.max(-Self::SMALLEST_GAP_HNS) / Self::ADOPTED;
+            (0, expected.saturating_add_signed(adopted))
+        };
+        self.expected_hns = Some(start + to_hns(len));
+        missing
+    }
+}
+
 /// Duration of this many samples in units of 100 ns.
 pub fn to_hns(samples: usize) -> u64 {
     samples as u64 * 10_000_000 / u64::from(SAMPLE_RATE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: usize = 480;
+    const START_HNS: u64 = 50_000_000;
+
+    /// Feeds blocks whose recording times are shifted by `shift_hns(n)`. Returns the sum of
+    /// the missing samples.
+    fn missing(blocks: i64, shift_hns: impl Fn(i64) -> i64) -> usize {
+        let mut continuity = Continuity::default();
+        (0..blocks)
+            .map(|n| {
+                let regular = START_HNS + n as u64 * to_hns(BLOCK);
+                continuity.missing_before(regular.saturating_add_signed(shift_hns(n)), BLOCK)
+            })
+            .sum()
+    }
+
+    #[test]
+    fn steady_drifting_and_jittery_recordings_have_no_gaps() {
+        assert_eq!(missing(100_000, |_| 0), 0);
+        // 200 ppm of a 10 ms block are 20 units per block.
+        assert_eq!(missing(100_000, |n| n * 20), 0);
+        assert_eq!(missing(100_000, |n| n * -20), 0);
+        assert_eq!(missing(100_000, |n| if n % 2 == 0 { 80_000 } else { 0 }), 0);
+    }
+
+    #[test]
+    fn a_gap_is_counted_once_and_in_full() {
+        // 100 ms are missing from block 50 on.
+        assert_eq!(
+            missing(1_000, |n| if n < 50 { 0 } else { 1_000_000 }),
+            4_800
+        );
+        // Too short to be told apart from fluctuation.
+        assert_eq!(missing(1_000, |n| if n < 50 { 0 } else { 100_000 }), 0);
+    }
+
+    #[test]
+    fn one_wrong_recording_time_changes_nothing() {
+        let shift = |n| if n == 50 { -(START_HNS as i64) } else { 0 };
+        assert_eq!(missing(1_000, shift), 0);
+    }
 }

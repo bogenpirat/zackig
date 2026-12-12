@@ -1,3 +1,4 @@
+use crate::diagnostics::Problems;
 use rtrb::Producer;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -13,6 +14,9 @@ use zackig_proto::{
 
 /// How quickly the receiving thread notices that it should end.
 const RECEIVE_TIMEOUT: Duration = Duration::from_millis(200);
+/// Pings in a row without an answer after which the server no longer knows us or is gone.
+/// Counting them instead of the time keeps a delayed sender of pings from raising an alarm.
+const DEAD_AFTER_PINGS: u32 = 20;
 
 /// A voice packet on its way from the network to the playback thread.
 pub struct Incoming {
@@ -43,6 +47,8 @@ struct Shared {
     socket: UdpSocket,
     token: u64,
     round_trip_us: AtomicU32,
+    unanswered_pings: AtomicU32,
+    problems: Problems,
     stop: AtomicBool,
 }
 
@@ -57,6 +63,8 @@ impl VoiceLink {
             socket,
             token,
             round_trip_us: AtomicU32::new(0),
+            unanswered_pings: AtomicU32::new(0),
+            problems: Problems::default(),
             stop: AtomicBool::new(false),
         });
         let receiver = thread::Builder::new().name("voice-receive".into()).spawn({
@@ -78,7 +86,19 @@ impl VoiceLink {
     /// Keeps the server informed about our address and measures the round trip.
     pub fn ping(&self) {
         let ping = encode_ping(self.shared.token, now_hns());
+        self.shared.unanswered_pings.fetch_add(1, Relaxed);
         let _ = self.shared.socket.send(&ping);
+    }
+
+    /// Whether the server used to answer pings but stopped. If it never did, a firewall is
+    /// the likely reason, and connecting again would not help.
+    pub fn is_dead(&self) -> bool {
+        self.round_trip_us() != 0 && self.shared.unanswered_pings.load(Relaxed) >= DEAD_AFTER_PINGS
+    }
+
+    /// Kept here because every audio thread has access to the link.
+    pub(crate) fn problems(&self) -> &Problems {
+        &self.shared.problems
     }
 
     /// Smoothed time to the server and back, or 0 before the first answer.
@@ -135,7 +155,7 @@ impl Shared {
                         *slot = sample;
                     }
                     // Only full if playback is stopped, and then the packet is useless.
-                    let _ = incoming.push(Incoming {
+                    let pushed = incoming.push(Incoming {
                         speaker: packet.header.speaker(),
                         timestamp: packet.header.timestamp,
                         ends: packet.header.flags.end,
@@ -144,9 +164,13 @@ impl Shared {
                         len: packet.sample_count(),
                         samples,
                     });
+                    if pushed.is_err() {
+                        self.problems.refused_packet();
+                    }
                 }
                 Kind::Pong => {
                     if let Some(sent) = packet.ping_time() {
+                        self.unanswered_pings.store(0, Relaxed);
                         self.record_round_trip(arrived_hns.saturating_sub(sent));
                     }
                 }

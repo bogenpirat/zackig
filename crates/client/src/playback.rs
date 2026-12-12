@@ -18,6 +18,8 @@ pub struct SpeakerStatus {
     pub delay_ms: f32,
     /// Audio replaced because packets were late or lost, since they first spoke.
     pub lost_ms: f32,
+    /// Packets ignored because their audio was already there.
+    pub repeats: u64,
 }
 
 /// Data exchanged with the window. The playback thread never waits for this lock.
@@ -186,11 +188,13 @@ impl Playback {
         for slot in &mut self.slots {
             let Some(user) = slot.user else { continue };
             slot.volume = shared.volumes.get(&user).copied().unwrap_or(1.0);
+            let stats = slot.buffer.stats();
             shared.speakers.push(SpeakerStatus {
                 user,
                 is_talking: !slot.buffer.is_silent(),
                 delay_ms: slot.delay_us / 1e3,
-                lost_ms: slot.buffer.stats().lost as f32 * 1e3 / SAMPLE_RATE as f32,
+                lost_ms: stats.lost as f32 * 1e3 / SAMPLE_RATE as f32,
+                repeats: stats.repeats,
             });
         }
     }

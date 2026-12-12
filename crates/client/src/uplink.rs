@@ -9,6 +9,7 @@ use zackig_proto::MAX_SAMPLES;
 
 /// Turns microphone audio into packets, on the capture thread itself.
 pub struct Uplink {
+    link: Arc<VoiceLink>,
     controls: Arc<Controls>,
     /// Not needed for devices that already run at the network's sample rate.
     resampler: Option<Resampler>,
@@ -27,7 +28,11 @@ pub struct Uplink {
 impl Uplink {
     pub fn new(link: Arc<VoiceLink>, controls: Arc<Controls>) -> Self {
         Self {
-            transmitter: Arc::new(Mutex::new(Transmitter::new(link, Arc::clone(&controls)))),
+            transmitter: Arc::new(Mutex::new(Transmitter::new(
+                Arc::clone(&link),
+                Arc::clone(&controls),
+            ))),
+            link,
             controls,
             resampler: None,
             step: 1.0,
@@ -69,6 +74,9 @@ impl Uplink {
     }
 
     pub fn process(&mut self, block: &CaptureBlock<'_>) {
+        if block.discontinuity {
+            self.link.problems().discontinuity();
+        }
         self.converted.clear();
         match &mut self.resampler {
             None => self.converted.extend_from_slice(block.samples),

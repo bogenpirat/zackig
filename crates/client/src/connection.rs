@@ -34,8 +34,8 @@ pub struct View {
     pub me: UserId,
     pub channels: Vec<ChannelInfo>,
     pub users: Vec<UserInfo>,
-    /// Set once the server is gone. The session is of no more use then.
-    pub disconnected: bool,
+    /// Set once the server is gone. This connection is of no more use then.
+    pub(crate) disconnected: bool,
 }
 
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;

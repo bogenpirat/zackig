@@ -1,3 +1,4 @@
+use crate::diagnostics::{Log, Reporter};
 use crate::{Playback, Uplink, VoiceLink};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,6 +39,7 @@ impl Supervisor {
         link: Arc<VoiceLink>,
         uplink: Uplink,
         playback: Playback,
+        mut reporter: Reporter,
         on_change: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
         let starting = || Err("starting".to_owned());
@@ -48,10 +50,12 @@ impl Supervisor {
         let (configs, new_configs) = mpsc::channel();
         let uplink = Arc::new(Mutex::new(uplink));
         let playback = Arc::new(Mutex::new(playback));
-        let mut capture = Supervised::new(DeviceDirection::Capture, config.capture, {
+        let log = reporter.log();
+        let mut capture = Supervised::new(DeviceDirection::Capture, config.capture, log, {
             move |config| open_capture(config, process_with(Arc::clone(&uplink)))
         });
-        let mut render = Supervised::new(DeviceDirection::Render, config.render, {
+        let log = reporter.log();
+        let mut render = Supervised::new(DeviceDirection::Render, config.render, log, {
             move |config| open_render(config, render_with(Arc::clone(&playback)))
         });
         let thread = thread::Builder::new().name("supervisor".into()).spawn({
@@ -67,6 +71,7 @@ impl Supervisor {
                         on_change();
                     }
                     link.ping();
+                    reporter.report_if_due();
                     match new_configs.recv_timeout(CHECK_INTERVAL) {
                         Ok(AudioConfig {
                             capture: new_capture,
@@ -76,7 +81,10 @@ impl Supervisor {
                             render.reconfigure(new_render);
                         }
                         Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            reporter.report();
+                            return;
+                        }
                     }
                 }
             }
@@ -153,6 +161,7 @@ fn render_with(
 struct Supervised<O> {
     direction: DeviceDirection,
     config: StreamConfig,
+    log: Log,
     open: O,
     stream: Option<Stream>,
     /// Default device at the time of opening, if that is what the stream follows.
@@ -163,11 +172,12 @@ struct Supervised<O> {
 }
 
 impl<O: FnMut(StreamConfig) -> Result<Stream, Error>> Supervised<O> {
-    fn new(direction: DeviceDirection, config: StreamConfig, open: O) -> Self {
+    fn new(direction: DeviceDirection, config: StreamConfig, log: Log, open: O) -> Self {
         let now = Instant::now();
         Self {
             direction,
             config,
+            log,
             open,
             stream: None,
             default_id: None,
@@ -184,6 +194,14 @@ impl<O: FnMut(StreamConfig) -> Result<Stream, Error>> Supervised<O> {
         }
     }
 
+    fn log(&self, event: &str) {
+        let device = match self.direction {
+            DeviceDirection::Capture => "microphone",
+            DeviceDirection::Render => "headphones",
+        };
+        (self.log)(&format!("{device}: {event}"));
+    }
+
     fn restart(&mut self) {
         self.stream = None;
         self.retry_at = Instant::now();
@@ -197,10 +215,12 @@ impl<O: FnMut(StreamConfig) -> Result<Stream, Error>> Supervised<O> {
                 self.stream = None;
                 self.retry_at = now;
                 self.status = Err(error.to_string());
+                self.log(&format!("stopped, {error}"));
             } else if self.config.device_id.is_none() && now >= self.check_default_at {
                 self.check_default_at = now + DEFAULT_DEVICE_INTERVAL;
                 let current = default_device_id(self.direction);
                 if current.is_some() && current != self.default_id {
+                    self.log("the default device changed");
                     self.restart();
                 }
             }
@@ -213,11 +233,21 @@ impl<O: FnMut(StreamConfig) -> Result<Stream, Error>> Supervised<O> {
             Ok(stream) => {
                 let format = stream.format();
                 self.stream = Some(stream);
+                self.log(&format!(
+                    "running at {} Hz with buffers of {:.2} ms",
+                    format.sample_rate,
+                    format.period_ms()
+                ));
                 Ok(format)
             }
             Err(error) => {
                 self.retry_at = now + RETRY_INTERVAL;
-                Err(error.to_string())
+                let problem = Err(error.to_string());
+                // Retries fail every second in the same way until the user does something.
+                if problem != self.status {
+                    self.log(&format!("cannot be opened, {error}"));
+                }
+                problem
             }
         };
         let changed = status != self.status;

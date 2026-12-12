@@ -117,8 +117,12 @@ impl DeviceChoice {
 }
 
 fn path() -> Option<PathBuf> {
-    let folder = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(folder).join("Zackig").join("settings.toml"))
+    Some(folder()?.join("settings.toml"))
+}
+
+/// Where everything this program keeps is stored.
+pub fn folder() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Zackig"))
 }
 
 #[cfg(test)]

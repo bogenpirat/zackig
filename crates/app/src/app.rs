@@ -1,4 +1,5 @@
 use crate::devices::Devices;
+use crate::log::LogFile;
 use crate::session_view::{self, Action};
 use crate::settings::Settings;
 use crate::settings_view::SettingsView;
@@ -22,6 +23,7 @@ pub struct App {
     devices: Devices,
     controls: Arc<Controls>,
     talk_key: TalkKeyWatcher,
+    log: Arc<LogFile>,
     state: State,
 }
 
@@ -33,7 +35,7 @@ enum State {
 
 impl App {
     /// Connects right away if a `server` is given.
-    pub fn new(ctx: &egui::Context, server: Option<String>) -> Self {
+    pub fn new(ctx: &egui::Context, server: Option<String>, log: Arc<LogFile>) -> Self {
         theme::apply(ctx);
         let settings = Settings::load();
         let controls = Arc::new(Controls::default());
@@ -45,6 +47,7 @@ impl App {
             state: State::Disconnected { problem: None },
             settings,
             controls,
+            log,
         };
         app.apply_settings();
         if let Some(server) = server {
@@ -64,12 +67,14 @@ impl App {
 
     fn connect(&mut self, ctx: &egui::Context) {
         let repaint = ctx.clone();
+        let log = Arc::clone(&self.log);
         let options = SessionOptions {
             address: self.settings.server.clone(),
             name: self.settings.name.clone(),
             audio: self.settings.audio_config(),
             controls: Arc::clone(&self.controls),
             on_change: Arc::new(move || repaint.request_repaint()),
+            log: Arc::new(move |event| log.write(event)),
         };
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
@@ -87,7 +92,7 @@ impl App {
         };
     }
 
-    /// Reacts to a finished connection attempt or a lost server.
+    /// Reacts to a finished connection attempt or a server that no longer accepts us.
     fn update_state(&mut self) {
         let next = match &self.state {
             State::Connecting(result) => match result.try_recv() {
@@ -97,10 +102,13 @@ impl App {
                 },
                 Err(_) => return,
             },
-            State::Connected(session) if session.view().disconnected => State::Disconnected {
-                problem: Some("the connection to the server was lost".into()),
+            State::Connected(session) => match session.refusal() {
+                Some(problem) => State::Disconnected {
+                    problem: Some(problem),
+                },
+                None => return,
             },
-            _ => return,
+            State::Disconnected { .. } => return,
         };
         self.state = next;
     }
@@ -160,7 +168,7 @@ impl eframe::App for App {
                 ui.heading("Zackig");
                 let status = if let State::Connected(session) = &self.state {
                     action = session_view::show(ui, session, &self.controls);
-                    Some(session.audio_status())
+                    session.audio_status()
                 } else {
                     self.connect_form(ui);
                     None

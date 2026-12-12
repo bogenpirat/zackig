@@ -64,6 +64,13 @@ Both run DeepFilterNet3 on the processor, which takes roughly a tenth of one cor
 *Strong* you hear its output. In *Fast* your voice only passes through a filter without
 delay, and the model keeps adjusting that filter.
 
+## If something goes wrong
+
+After a lost connection, the client reconnects by itself and returns to the same channel.
+Lost connections, restarted audio devices and dropouts are written to
+`%APPDATA%\Zackig\log.txt`. Please attach that file when you report a problem, best from
+both the person who was not heard and the one who did not hear them.
+
 ## Build
 
 `cargo build --release` puts the programs into `target/release`. The Linux server can be
@@ -91,7 +98,7 @@ voices itself, at the last moment before its sound card needs them.
 | `noise` | Noise reduction, with the DeepFilterNet3 model |
 | `net` | Sockets and priorities |
 | `server` | The server, for Windows and Linux |
-| `client` | Connection and audio processing, without a window |
+| `client` | Connection, audio processing and reconnecting, without a window |
 | `app` | The window |
 | `tools` | `probe`, `loopback`, `latency` and `loadgen` |
 

@@ -10,6 +10,7 @@ thiserror.workspace = true
 zackig-audio.workspace = true
 zackig-dsp.workspace = true
 zackig-net.workspace = true
+zackig-noise.workspace = true
 zackig-proto.workspace = true
 
 [dev-dependencies]

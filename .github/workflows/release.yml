@@ -21,7 +21,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The skipped test measures delays in real time, which shared runners cannot do.
-      - run: cargo test --locked --workspace -- --skip a_tone_arrives_quickly_and_intact
+      - run: cargo test --locked --workspace -- --skip a_voice_arrives_quickly_and_intact
       - run: cargo build --locked --release --workspace
       - uses: actions/upload-artifact@v7
         with:

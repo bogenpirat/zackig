@@ -42,11 +42,27 @@ Nearly all of the delay comes from the audio devices, not from the network.
 - Onboard sound: Microsoft's own "High Definition Audio Device" driver offers 2.7 ms
   buffers in shared mode, manufacturer drivers often do not.
 - *Remove echo from loudspeakers* costs 10 to 20 ms. Leave it off with headphones.
+- *Reduce noise: Strong* costs 10 to 20 ms, *Fast* costs nothing.
 - Virtual devices (Voicemeeter, NVIDIA Broadcast) add their own delay.
 
 `zackig-tools latency` measures the real delay including all hardware. Hold the headphones
 against the microphone while it plays 20 short chirps. It takes the same device options as
 the client, for example `--in quadcast --in-exclusive --out realtek`.
+
+## Background noise
+
+Noise reduction is off until you switch it on next to the microphone. It only changes what
+others hear from you.
+
+| Setting | Added delay | Effect |
+|---|---|---|
+| Off | none | |
+| Fast | none | Removes steady noise such as fans. Softens keyboards, but each click is heard briefly |
+| Strong | 10 to 20 ms | Also removes keyboards and other sudden noises |
+
+Both run DeepFilterNet3 on the processor, which takes roughly a tenth of one core. In
+*Strong* you hear its output. In *Fast* your voice only passes through a filter without
+delay, and the model keeps adjusting that filter.
 
 ## Build
 
@@ -72,6 +88,7 @@ voices itself, at the last moment before its sound card needs them.
 | `proto` | Packet format and control messages |
 | `dsp` | Jitter buffer, resampling, concealment of losses, voice gate, echo removal |
 | `audio` | Windows audio devices |
+| `noise` | Noise reduction, with the DeepFilterNet3 model |
 | `net` | Sockets and priorities |
 | `server` | The server, for Windows and Linux |
 | `client` | Connection and audio processing, without a window |
@@ -81,6 +98,10 @@ voices itself, at the last moment before its sound card needs them.
 The core is the jitter buffer in `crates/dsp/src/jitter.rs`. It watches how early packets
 arrive and plays minimally faster or slower, so that only as much audio waits as the network
 really requires.
+
+The noise model is [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) by Hendrik
+Schröter, in its low-latency version, licensed under MIT or Apache-2.0. See
+`crates/noise/model`.
 
 To support another operating system, the client needs a second implementation of the items
 exported by `crates/audio/src/windows/mod.rs`.

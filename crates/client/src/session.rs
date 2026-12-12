@@ -45,10 +45,14 @@ impl Session {
         let controls = options.controls;
         let playback = Arc::new(PlaybackShared::default());
         let (echo_reference, echo_remover) = echo_cancellation();
+        let uplink = Uplink::new(Arc::clone(&link), Arc::clone(&controls))
+            .with_echo_remover(echo_remover)
+            .with_noise_reduction()
+            .map_err(ConnectError::Voice)?;
         let supervisor = Supervisor::start(
             options.audio,
             Arc::clone(&link),
-            Uplink::new(Arc::clone(&link), Arc::clone(&controls)).with_echo_remover(echo_remover),
+            uplink,
             Playback::new(
                 consumer,
                 Arc::clone(&link),

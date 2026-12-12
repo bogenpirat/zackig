@@ -1,5 +1,5 @@
 use crate::devices::Devices;
-use crate::settings::{DeviceChoice, SavedTalkMode, Settings};
+use crate::settings::{DeviceChoice, SavedNoiseReduction, SavedTalkMode, Settings};
 use crate::talk_key::TalkKey;
 use crate::theme;
 use eframe::egui::{self, RichText};
@@ -43,6 +43,7 @@ impl SettingsView {
                 devices,
                 running,
             );
+            show_noise_reduction(ui, &mut settings.noise_reduction);
             ui.checkbox(&mut settings.cancel_echo, "Remove echo from loudspeakers");
             if settings.cancel_echo {
                 let cost = "Adds 10 to 20 ms to your voice. Not needed with headphones.";
@@ -185,6 +186,31 @@ fn show_device(
         }
         None => {}
     }
+}
+
+fn show_noise_reduction(ui: &mut egui::Ui, mode: &mut SavedNoiseReduction) {
+    ui.horizontal(|ui| {
+        ui.label("Reduce noise");
+        for (value, text) in [
+            (SavedNoiseReduction::Off, "Off"),
+            (SavedNoiseReduction::Fast, "Fast"),
+            (SavedNoiseReduction::Strong, "Strong"),
+        ] {
+            ui.selectable_value(mode, value, text);
+        }
+    });
+    let (effect, color) = match mode {
+        SavedNoiseReduction::Off => return,
+        SavedNoiseReduction::Fast => (
+            "Adds no delay. Good against fans and hum, only softens keyboards.",
+            theme::FAINT,
+        ),
+        SavedNoiseReduction::Strong => (
+            "Also removes keyboards, but adds 10 to 20 ms to your voice.",
+            theme::WARNING,
+        ),
+    };
+    ui.label(RichText::new(effect).small().color(color));
 }
 
 fn show_meter(ui: &mut egui::Ui, controls: &Controls, threshold_db: Option<f32>) {

@@ -1,3 +1,4 @@
+use crate::NoiseReduction;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use zackig_dsp::GateMode;
 
@@ -20,6 +21,7 @@ pub struct Controls {
     input_level: AtomicU32,
     transmitting: AtomicBool,
     echo_cancellation: AtomicBool,
+    noise_reduction: AtomicU8,
 }
 
 impl Default for Controls {
@@ -33,6 +35,7 @@ impl Default for Controls {
             input_level: AtomicU32::new(0),
             transmitting: AtomicBool::new(false),
             echo_cancellation: AtomicBool::new(false),
+            noise_reduction: AtomicU8::new(NoiseReduction::default() as u8),
         }
     }
 }
@@ -86,6 +89,18 @@ impl Controls {
 
     pub fn set_cancels_echo(&self, enabled: bool) {
         self.echo_cancellation.store(enabled, Relaxed);
+    }
+
+    pub fn noise_reduction(&self) -> NoiseReduction {
+        match self.noise_reduction.load(Relaxed) {
+            1 => NoiseReduction::Fast,
+            2 => NoiseReduction::Strong,
+            _ => NoiseReduction::Off,
+        }
+    }
+
+    pub fn set_noise_reduction(&self, mode: NoiseReduction) {
+        self.noise_reduction.store(mode as u8, Relaxed);
     }
 
     /// Peak of the microphone signal, falling slowly enough to be read off a meter.

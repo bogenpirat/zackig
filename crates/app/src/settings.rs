@@ -2,7 +2,7 @@ use crate::talk_key::TalkKey;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use zackig_audio::{AccessMode, StreamConfig};
-use zackig_client::{AudioConfig, Controls, TalkMode};
+use zackig_client::{AudioConfig, Controls, NoiseReduction, TalkMode};
 
 /// Everything remembered between runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,6 +17,7 @@ pub struct Settings {
     pub threshold_db: f32,
     pub talk_key: Option<TalkKey>,
     pub cancel_echo: bool,
+    pub noise_reduction: SavedNoiseReduction,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -35,6 +36,14 @@ pub enum SavedTalkMode {
     AlwaysOn,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedNoiseReduction {
+    Off,
+    Fast,
+    Strong,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -46,6 +55,7 @@ impl Default for Settings {
             threshold_db: -36.0,
             talk_key: None,
             cancel_echo: false,
+            noise_reduction: SavedNoiseReduction::Off,
         }
     }
 }
@@ -79,6 +89,11 @@ impl Settings {
 
     pub fn apply_to(&self, controls: &Controls) {
         controls.set_cancels_echo(self.cancel_echo);
+        controls.set_noise_reduction(match self.noise_reduction {
+            SavedNoiseReduction::Off => NoiseReduction::Off,
+            SavedNoiseReduction::Fast => NoiseReduction::Fast,
+            SavedNoiseReduction::Strong => NoiseReduction::Strong,
+        });
         controls.set_threshold(10_f32.powf(self.threshold_db / 20.0));
         controls.set_talk_mode(match self.talk_mode {
             SavedTalkMode::VoiceActivation => TalkMode::VoiceActivation,
@@ -116,6 +131,7 @@ mod tests {
             name: "Jürgen".into(),
             talk_mode: SavedTalkMode::PushToTalk,
             talk_key: Some(TalkKey(5)),
+            noise_reduction: SavedNoiseReduction::Strong,
             microphone: DeviceChoice {
                 id: Some("{0.0.1}".into()),
                 exclusive: true,
@@ -126,5 +142,6 @@ mod tests {
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
         let old: Settings = toml::from_str("name = \"A\"").unwrap();
         assert_eq!(old.threshold_db, Settings::default().threshold_db);
+        assert_eq!(old.noise_reduction, SavedNoiseReduction::Off);
     }
 }

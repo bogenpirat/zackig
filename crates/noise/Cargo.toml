@@ -1,0 +1,11 @@
+[package]
+name = "zackig-noise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+deep-filter-rt = "0.2"
+ndarray = "0.17"
+rustfft = "6"
+zackig-dsp.workspace = true

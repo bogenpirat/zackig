@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zackig_audio::{CaptureBlock, RenderBlock, StreamFormat, now_hns};
 use zackig_client::{
-    Controls, Playback, PlaybackShared, TalkMode, Uplink, VoiceLink, echo_cancellation,
+    Controls, NoiseReduction, Playback, PlaybackShared, SpeakerStatus, TalkMode, Uplink, VoiceLink,
+    echo_cancellation,
 };
 use zackig_proto::{ClientMessage, PROTOCOL_VERSION, ServerMessage, read_message, write_message};
 use zackig_server::Config;
@@ -78,7 +79,9 @@ impl Client {
         Self {
             _control: control,
             uplink: Uplink::new(Arc::clone(&link), Arc::clone(&controls))
-                .with_echo_remover(remover),
+                .with_echo_remover(remover)
+                .with_noise_reduction()
+                .unwrap(),
             playback: Playback::new(consumer, link, Arc::clone(&controls), Arc::clone(&shared))
                 .with_echo_reference(reference),
             controls,
@@ -107,13 +110,79 @@ fn run_device(format: StreamFormat, seconds: f64, mut tick: impl FnMut(u64)) {
     }
 }
 
+const TONE_HZ: f32 = 441.0;
+
+/// What Bob received from Alice.
+struct Heard {
+    /// The second half of the call, when everything has settled.
+    samples: Vec<f32>,
+    status: SpeakerStatus,
+    /// Audio that was missing during that half.
+    lost_ms: f32,
+}
+
+impl Heard {
+    fn peak(&self) -> f32 {
+        self.samples.iter().fold(0.0, |max, s| s.abs().max(max))
+    }
+
+    fn assert_is_tone(&self) {
+        let peak = self.peak();
+        assert!((0.45..0.55).contains(&peak), "peak {peak}");
+        let rising = self
+            .samples
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+        let frequency = rising.count() as f32 * 48_000.0 / self.samples.len() as f32;
+        assert!((frequency - TONE_HZ).abs() < 4.0, "heard {frequency} Hz");
+    }
+
+    fn assert_delay_below(&self, max_ms: f32) {
+        let delay = self.status.delay_ms;
+        assert!(delay < max_ms, "delay {delay} ms");
+    }
+}
+
+fn tone(sample: u64) -> f32 {
+    0.5 * (std::f32::consts::TAU * TONE_HZ * sample as f32 / 44_100.0).sin()
+}
+
+fn hiss(sample: u64) -> f32 {
+    let mixed = (sample + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    0.1 * ((mixed >> 40) as f32 / 8_388_608.0 - 1.0)
+}
+
+/// One test for everything, because parallel ones would disturb each other's timing.
 #[test]
-fn a_tone_arrives_quickly_and_intact() {
+fn a_voice_arrives_quickly_and_intact() {
     // 2.7 ms each for recording and playing plus the reserve. The rest is tolerance for
     // the ordinary threads that stand in for sound cards here.
-    send_a_tone(false, 15.0);
+    let heard = send(tone, 3.5, |_| {});
+    heard.assert_is_tone();
+    heard.assert_delay_below(15.0);
+
     // Echo cancellation collects 10 ms frames and delays them by another 9 ms.
-    send_a_tone(true, 35.0);
+    let heard = send(tone, 3.5, |controls| controls.set_cancels_echo(true));
+    heard.assert_is_tone();
+    heard.assert_delay_below(35.0);
+
+    // Longer calls, because the noise model is only loaded when they start.
+    let unfiltered = send(hiss, 3.5, |_| {}).peak();
+    let heard = send(hiss, 8.0, |controls| {
+        controls.set_noise_reduction(NoiseReduction::Fast);
+    });
+    assert!(heard.peak() < unfiltered / 4.0, "peak {}", heard.peak());
+    heard.assert_delay_below(15.0);
+
+    let heard = send(hiss, 8.0, |controls| {
+        controls.set_noise_reduction(NoiseReduction::Strong);
+    });
+    assert!(heard.peak() < unfiltered / 10.0, "peak {}", heard.peak());
+    heard.assert_delay_below(35.0);
+    // Switching over costs a moment of audio once, but it must not go on.
+    assert!(heard.lost_ms < 5.0, "lost {} ms", heard.lost_ms);
+
     assert_eq!(
         FORBIDDEN_ALLOCATIONS.load(Relaxed),
         0,
@@ -121,7 +190,8 @@ fn a_tone_arrives_quickly_and_intact() {
     );
 }
 
-fn send_a_tone(cancel_echo: bool, max_delay_ms: f32) {
+/// Lets Alice send `signal` to Bob.
+fn send(signal: fn(u64) -> f32, seconds: f64, configure: impl FnOnce(&Controls)) -> Heard {
     let port = zackig_server::start(&Config::on_free_port())
         .unwrap()
         .port();
@@ -129,18 +199,15 @@ fn send_a_tone(cancel_echo: bool, max_delay_ms: f32) {
     let mut alice = Client::connect(server, "Alice");
     let mut bob = Client::connect(server, "Bob");
     alice.controls.set_talk_mode(TalkMode::AlwaysOn);
-    alice.controls.set_cancels_echo(cancel_echo);
+    configure(&alice.controls);
 
     // Different rates and block sizes on purpose: a USB microphone and a fast headphone.
     let microphone = format(44_100, 132);
     let speaker = thread::spawn(move || {
         alice.uplink.set_format(microphone);
-        run_device(microphone, 4.0, |n| {
+        run_device(microphone, seconds + 0.5, |n| {
             let first = n * u64::from(microphone.period_frames);
-            let samples: [f32; 132] = std::array::from_fn(|i| {
-                let time = (first + i as u64) as f32 / microphone.sample_rate as f32;
-                0.5 * (std::f32::consts::TAU * 441.0 * time).sin()
-            });
+            let samples: [f32; 132] = std::array::from_fn(|i| signal(first + i as u64));
             let period_hns = 10_000_000 * u64::from(microphone.period_frames)
                 / u64::from(microphone.sample_rate);
             realtime(|| {
@@ -154,38 +221,41 @@ fn send_a_tone(cancel_echo: bool, max_delay_ms: f32) {
     });
 
     let headphones = format(48_000, 128);
-    let mut heard = Vec::new();
+    let mut samples = Vec::new();
     bob.playback.set_format(headphones);
-    run_device(headphones, 3.5, |_| {
-        let mut samples = [0.0; 128];
+    let blocks = (seconds * 48_000.0 / 128.0) as u64;
+    let mut lost_before = 0.0;
+    run_device(headphones, seconds, |n| {
+        if n == blocks / 2 {
+            lost_before = bob.shared.speakers()[0].lost_ms;
+        }
+        let mut block = [0.0; 128];
         realtime(|| {
             bob.playback.render(RenderBlock {
-                samples: &mut samples,
+                samples: &mut block,
                 queued_frames: 0,
             });
         });
-        heard.extend(samples);
+        samples.extend(block);
     });
     let status = bob.shared.speakers();
     speaker.join().unwrap();
 
     assert_eq!(status.len(), 1);
     let status = status[0];
+    samples.drain(..samples.len() / 2);
+    let lost_ms = status.lost_ms - lost_before;
+    let heard = Heard {
+        samples,
+        status,
+        lost_ms,
+    };
     println!(
-        "delay {:.2} ms, lost {:.2} ms",
-        status.delay_ms, status.lost_ms
+        "delay {:.2} ms, lost {:.2} ms at first and {lost_ms:.2} ms later, peak {:.4}",
+        status.delay_ms,
+        lost_before,
+        heard.peak()
     );
     assert!(status.is_talking);
-    assert!(
-        status.delay_ms < max_delay_ms,
-        "delay {} ms",
-        status.delay_ms
-    );
-
-    let settled = &heard[heard.len() / 2..];
-    let peak = settled.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
-    assert!((0.45..0.55).contains(&peak), "peak {peak}");
-    let rising = settled.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
-    let frequency = rising.count() as f32 * 48_000.0 / settled.len() as f32;
-    assert!((frequency - 441.0).abs() < 4.0, "heard {frequency} Hz");
+    heard
 }

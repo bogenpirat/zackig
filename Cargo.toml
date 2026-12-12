@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+zackig-audio = { path = "crates/audio" }
+zackig-client = { path = "crates/client" }
+zackig-dsp = { path = "crates/dsp" }
+zackig-net = { path = "crates/net" }
+zackig-proto = { path = "crates/proto" }
+zackig-server = { path = "crates/server" }
+wasapi = "0.28"
+windows = "0.62.2"
+rtrb = "0.4"
+sonora = "0.3"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+socket2 = "0.6"
+toml = "1"
+getrandom = "0.4"
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"

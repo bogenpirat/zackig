@@ -1,0 +1,14 @@
+[package]
+name = "zackig-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rtrb.workspace = true
+zackig-audio.workspace = true
+zackig-client.workspace = true
+zackig-dsp.workspace = true
+zackig-net.workspace = true
+zackig-proto.workspace = true
+zackig-server.workspace = true

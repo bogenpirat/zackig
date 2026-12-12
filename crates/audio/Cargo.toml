@@ -1,0 +1,12 @@
+[package]
+name = "zackig-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Threading"] }

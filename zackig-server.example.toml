@@ -1,0 +1,14 @@
+# Copy to zackig-server.toml next to where the server is started, or pass --config <file>.
+# TCP and UDP both use this port.
+port = 47800
+
+# Everyone starts in the first channel.
+[[channel]]
+name = "Lobby"
+
+[[channel]]
+name = "Team 1"
+
+[[channel]]
+name = "Echo test"
+echo = true      # you only hear yourself, to check your setup and its delay

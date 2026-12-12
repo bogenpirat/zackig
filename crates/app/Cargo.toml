@@ -1,0 +1,18 @@
+[package]
+name = "zackig-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "zackig"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow"] }
+serde.workspace = true
+toml.workspace = true
+windows = { workspace = true, features = ["Win32_UI_Input_KeyboardAndMouse"] }
+zackig-audio.workspace = true
+zackig-client.workspace = true
+zackig-proto.workspace = true

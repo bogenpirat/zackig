@@ -1,0 +1,8 @@
+[package]
+name = "zackig-dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sonora.workspace = true

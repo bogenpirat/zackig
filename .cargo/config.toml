@@ -1,0 +1,8 @@
+# Every program is a single file that runs without installing anything else.
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Comes with Rust, so a Linux server can also be built on Windows.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

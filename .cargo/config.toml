@@ -6,3 +6,13 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # Comes with Rust, so a Linux server can also be built on Windows.
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
+
+# Profiles are here rather than in Cargo.toml because the pipeline's cache only notices
+# changes to this file. Otherwise it would keep an outdated cache forever.
+
+[profile.release]
+debug = "line-tables-only"
+
+# Unoptimized, the noise model is too slow to keep up with a microphone.
+[profile.dev.package."*"]
+opt-level = 2

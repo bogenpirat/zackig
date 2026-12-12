@@ -1,0 +1,75 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Runs finish one after the other, so an older build never replaces a newer one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The skipped test measures delays in real time, which shared runners cannot do.
+      - run: cargo test --locked --workspace -- --skip a_tone_arrives_quickly_and_intact
+      - run: cargo build --locked --release --workspace
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            target/release/zackig.exe
+            target/release/zackig-server.exe
+            target/release/zackig-tools.exe
+
+  linux-server:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target $CARGO_BUILD_TARGET && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked -p zackig-server
+      - run: cargo build --locked --release -p zackig-server
+      - run: mv target/$CARGO_BUILD_TARGET/release/zackig-server zackig-server-linux-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-server
+          if-no-files-found: error
+          path: zackig-server-linux-x86_64
+
+  release:
+    needs: [windows, linux-server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Replace the files of the "latest" release
+        run: |
+          notes="Built automatically from $GITHUB_SHA. Replaced on every push to main."
+          if gh release view latest > /dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/latest" \
+              -f sha="$GITHUB_SHA" -F force=true
+          else
+            gh release create latest --target "$GITHUB_SHA" --title "Latest build" --notes "$notes"
+          fi
+          gh release upload latest files/* --clobber
+          gh release edit latest --title "Latest build" --notes "$notes" --latest

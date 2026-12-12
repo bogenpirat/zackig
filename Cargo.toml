@@ -28,7 +28,6 @@ getrandom = "0.4"
 
 [profile.release]
 debug = "line-tables-only"
-lto = "thin"
 
 # Unoptimized, the noise model is too slow to keep up with a microphone.
 [profile.dev.package."*"]

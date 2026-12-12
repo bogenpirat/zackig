@@ -20,8 +20,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The skipped test measures delays in real time, which shared runners cannot do.
-      - run: cargo test --locked --workspace -- --skip a_voice_arrives_quickly_and_intact
+        with:
+          cache-on-failure: true
+      # Tests use the release build too, so that everything is only compiled once.
+      # The skipped one measures delays in real time, which shared runners cannot do.
+      - run: cargo test --locked --release --workspace -- --skip a_voice_arrives_quickly_and_intact
       - run: cargo build --locked --release --workspace
       - uses: actions/upload-artifact@v7
         with:
@@ -40,7 +43,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target $CARGO_BUILD_TARGET && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked -p zackig-server
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked --release -p zackig-server
       - run: cargo build --locked --release -p zackig-server
       - run: mv target/$CARGO_BUILD_TARGET/release/zackig-server zackig-server-linux-x86_64
       - uses: actions/upload-artifact@v7

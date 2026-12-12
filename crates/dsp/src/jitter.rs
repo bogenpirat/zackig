@@ -40,6 +40,8 @@ pub struct JitterStats {
     pub lost: u64,
     /// Times playback had to wait for a late packet.
     pub stalls: u64,
+    /// Packets ignored because their audio was already there.
+    pub repeats: u64,
 }
 
 impl JitterBuffer {
@@ -163,8 +165,12 @@ impl Timeline {
         let first = self.unwrap(timestamp);
         let next = first + samples.len() as i64;
         let distance = first - self.read;
-        let is_repeat = distance < 0 && distance > -FAR_OFF && self.slot(first).is_some();
+        // Slots keep their audio after it was played, so a filled one proves nothing about
+        // packets that continue at `end`. Those are new even if playback is already past them.
+        let is_repeat =
+            first < self.end && distance < 0 && distance > -FAR_OFF && self.slot(first).is_some();
         if self.started && is_repeat {
+            self.stats.repeats += 1;
             return;
         }
         if !self.started || self.silent || distance.abs() > FAR_OFF {
@@ -245,7 +251,11 @@ impl Timeline {
             } else {
                 self.stalled += 1;
                 self.stats.lost += 1;
-                self.silent = self.stalled > GIVE_UP;
+                if self.stalled > GIVE_UP {
+                    // Catches up with the time spent waiting, or it would stay as delay.
+                    self.read += self.stalled;
+                    self.silent = true;
+                }
                 return None;
             }
         }

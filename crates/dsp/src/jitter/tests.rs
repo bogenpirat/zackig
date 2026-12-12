@@ -111,12 +111,17 @@ impl Simulation {
         outcome.late = JitterStats {
             lost: buffer.stats().lost - before.lost,
             stalls: buffer.stats().stalls - before.stalls,
+            repeats: buffer.stats().repeats - before.repeats,
         };
         outcome
     }
 }
 
-const CLEAN: JitterStats = JitterStats { lost: 0, stalls: 0 };
+const CLEAN: JitterStats = JitterStats {
+    lost: 0,
+    stalls: 0,
+    repeats: 0,
+};
 
 #[test]
 fn perfect_network_settles_at_minimal_delay() {
@@ -282,4 +287,78 @@ fn speaker_who_vanishes_fades_out() {
     buffer.mix_into(&mut rest, 1.0);
     assert!(buffer.is_silent());
     assert_eq!(rest[4_000..], [0.0; 800]);
+}
+
+/// Speaks without interruption from `timestamp` on. Returns the share that was audible.
+fn share_heard(buffer: &mut JitterBuffer, timestamp: u32, seconds: u32, len: usize) -> f64 {
+    let blocks = (SAMPLE_RATE * seconds) as usize / len;
+    let mut heard = 0;
+    for n in 0..blocks {
+        let first = timestamp.wrapping_add((n * len) as u32);
+        buffer.push(first, 0, false, vec![0.5; len].into_iter());
+        let mut block = vec![0.0; len];
+        buffer.mix_into(&mut block, 1.0);
+        heard += block.iter().filter(|s| **s > 0.4).count();
+    }
+    heard as f64 / (blocks * len) as f64
+}
+
+#[test]
+fn speaker_is_heard_again_after_their_recording_paused() {
+    for len in [128, 480] {
+        for pause_ms in (10..400).step_by(10) {
+            let mut buffer = JitterBuffer::new(SAMPLE_RATE, len);
+            share_heard(&mut buffer, 0, 2, len);
+            buffer.mix_into(&mut vec![0.0; pause_ms * 48], 1.0);
+            // Timestamps count recorded samples, so they continue without a gap.
+            let share = share_heard(&mut buffer, SAMPLE_RATE * 2, 2, len);
+            assert!(share > 0.95, "{pause_ms} ms, blocks of {len}: {share}");
+        }
+    }
+}
+
+#[test]
+fn speaker_is_heard_again_if_their_clock_fell_behind_during_a_silence() {
+    for len in [128, 480] {
+        for behind_ms in (0..400).step_by(5) {
+            let mut buffer = JitterBuffer::new(SAMPLE_RATE, len);
+            share_heard(&mut buffer, 0, 2, len);
+            let end = SAMPLE_RATE * 2;
+            buffer.push(end, 0, true, vec![0.5; len].into_iter());
+            buffer.mix_into(&mut vec![0.0; SAMPLE_RATE as usize], 1.0);
+            let resumed = end + SAMPLE_RATE - behind_ms * 48;
+            let share = share_heard(&mut buffer, resumed, 2, len);
+            assert!(share > 0.95, "{behind_ms} ms, blocks of {len}: {share}");
+        }
+    }
+}
+
+#[test]
+fn repeated_packets_do_not_interrupt_a_silence() {
+    let mut buffer = JitterBuffer::new(SAMPLE_RATE, 128);
+    speak(&mut buffer, 0, 20);
+    buffer.mix_into(&mut [0.0; 1_024], 1.0);
+    buffer.push(19 * 128, 0, true, [0.5; 128].into_iter());
+    let mut block = [0.0; 128];
+    buffer.mix_into(&mut block, 1.0);
+    assert_eq!(block, [0.0; 128]);
+    assert!(buffer.is_silent());
+    assert_eq!(buffer.stats().repeats, 1);
+}
+
+#[test]
+fn long_losses_add_no_delay() {
+    for len in [128_u32, 480] {
+        for lost_blocks in [1, 5, 10, 20, 40] {
+            let mut buffer = JitterBuffer::new(SAMPLE_RATE, len as usize);
+            share_heard(&mut buffer, 0, 2, len as usize);
+            let next = SAMPLE_RATE * 2 / len * len;
+            let before = buffer.samples_until(next);
+            let lost = lost_blocks * len;
+            buffer.mix_into(&mut vec![0.0; lost as usize], 1.0);
+            buffer.push(next + lost, 0, false, vec![0.5; len as usize].into_iter());
+            let added = buffer.samples_until(next + lost) - before;
+            assert!(added.abs() <= 16, "{lost} lost, blocks of {len}: {added}");
+        }
+    }
 }
